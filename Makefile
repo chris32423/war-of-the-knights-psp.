@@ -6,7 +6,7 @@ CFLAGS = -O2 -G0 -Wall
 CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti
 ASFLAGS = $(CFLAGS)
 
-LIBS =
+LIBS = -lpspgum -lpspgu -lpspge
 
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = WAR OF THE KNIGHTS
