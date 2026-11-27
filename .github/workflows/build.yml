@@ -1,0 +1,32 @@
+name: Build WAR OF THE KNIGHTS PSP
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download project
+        uses: actions/checkout@v4
+
+      - name: Compile PSP game
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/src" \
+            -w /src \
+            pspdev/pspdev:latest \
+            make
+
+      - name: Save EBOOT.PBP
+        uses: actions/upload-artifact@v4
+        with:
+          name: WAR-OF-THE-KNIGHTS-PSP
+          path: EBOOT.PBP
+          if-no-files-found: error
