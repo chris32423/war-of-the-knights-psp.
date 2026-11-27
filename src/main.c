@@ -2,224 +2,229 @@
 #include <pspkernel.h>
 #include <pspdebug.h>
 #include <pspctrl.h>
+#include <pspdisplay.h>
+#include <pspgu.h>
+#include <pspgum.h>
+#include <math.h>
 
 PSP_MODULE_INFO("WAR OF THE KNIGHTS", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER);
 
-#define MAP_W 40
-#define MAP_H 14
-#define ENEMIES 3
+#define SCREEN_W 480
+#define SCREEN_H 272
+#define BUF_W 512
+
+static unsigned int __attribute__((aligned(16))) list[262144];
 
 typedef struct {
-    int x, y, alive;
-} Enemy;
+    unsigned int color;
+    float x, y, z;
+} Vertex;
+
+static Vertex cube[] = {
+    // Cara frontal
+    {0xff3333cc,-1,-1, 1},{0xff3333cc, 1,-1, 1},{0xff3333cc, 1, 1, 1},
+    {0xff3333cc,-1,-1, 1},{0xff3333cc, 1, 1, 1},{0xff3333cc,-1, 1, 1},
+    // Cara trasera
+    {0xffcc6633, 1,-1,-1},{0xffcc6633,-1,-1,-1},{0xffcc6633,-1, 1,-1},
+    {0xffcc6633, 1,-1,-1},{0xffcc6633,-1, 1,-1},{0xffcc6633, 1, 1,-1},
+    // Derecha
+    {0xff33cc33, 1,-1, 1},{0xff33cc33, 1,-1,-1},{0xff33cc33, 1, 1,-1},
+    {0xff33cc33, 1,-1, 1},{0xff33cc33, 1, 1,-1},{0xff33cc33, 1, 1, 1},
+    // Izquierda
+    {0xffcc3333,-1,-1,-1},{0xffcc3333,-1,-1, 1},{0xffcc3333,-1, 1, 1},
+    {0xffcc3333,-1,-1,-1},{0xffcc3333,-1, 1, 1},{0xffcc3333,-1, 1,-1},
+    // Arriba
+    {0xff33cccc,-1, 1, 1},{0xff33cccc, 1, 1, 1},{0xff33cccc, 1, 1,-1},
+    {0xff33cccc,-1, 1, 1},{0xff33cccc, 1, 1,-1},{0xff33cccc,-1, 1,-1},
+    // Abajo
+    {0xff666666,-1,-1,-1},{0xff666666, 1,-1,-1},{0xff666666, 1,-1, 1},
+    {0xff666666,-1,-1,-1},{0xff666666, 1,-1, 1},{0xff666666,-1,-1, 1}
+};
+
+static void drawCube(float x, float y, float z,
+                     float sx, float sy, float sz)
+{
+    ScePspFVector3 pos = {x, y, z};
+    ScePspFVector3 scale = {sx, sy, sz};
+
+    sceGumPushMatrix();
+    sceGumTranslate(&pos);
+    sceGumScale(&scale);
+
+    sceGumDrawArray(
+        GU_TRIANGLES,
+        GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D,
+        36, 0, cube
+    );
+
+    sceGumPopMatrix();
+}
 
 int main(void)
 {
     SceCtrlData pad;
-    unsigned int oldButtons = 0;
 
-    int px = 3, py = 7;
-    int hp = 5, score = 0;
-    int attack = 0, cooldown = 0;
-    int state = 0, tick = 0;
-
-    int dx = 1, dy = 0;
-
-    Enemy enemies[ENEMIES] = {
-        {25, 4, 1},
-        {32, 9, 1},
-        {20, 11, 1}
-    };
+    float playerX = 0.0f;
+    float playerZ = 0.0f;
+    float rotation = 0.0f;
 
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
-    pspDebugScreenInit();
+
+    void *fbp0 = guGetStaticVramBuffer(
+        BUF_W, SCREEN_H, GU_PSM_8888);
+
+    void *fbp1 = guGetStaticVramBuffer(
+        BUF_W, SCREEN_H, GU_PSM_8888);
+
+    void *zbp = guGetStaticVramBuffer(
+        BUF_W, SCREEN_H, GU_PSM_4444);
+
+    sceGuInit();
+
+    sceGuStart(GU_DIRECT, list);
+
+    sceGuDrawBuffer(GU_PSM_8888, fbp0, BUF_W);
+    sceGuDispBuffer(SCREEN_W, SCREEN_H, fbp1, BUF_W);
+    sceGuDepthBuffer(zbp, BUF_W);
+
+    sceGuOffset(2048 - SCREEN_W / 2,
+                2048 - SCREEN_H / 2);
+
+    sceGuViewport(2048, 2048, SCREEN_W, SCREEN_H);
+    sceGuDepthRange(65535, 0);
+
+    sceGuScissor(0, 0, SCREEN_W, SCREEN_H);
+    sceGuEnable(GU_SCISSOR_TEST);
+
+    sceGuDepthFunc(GU_GEQUAL);
+    sceGuEnable(GU_DEPTH_TEST);
+    sceGuDisable(GU_CULL_FACE);
+
+    sceGuFinish();
+    sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
+
+    sceDisplayWaitVblankStart();
+    sceGuDisplay(GU_TRUE);
 
     while (1)
     {
         sceCtrlReadBufferPositive(&pad, 1);
-        unsigned int pressed = pad.Buttons & ~oldButtons;
-        oldButtons = pad.Buttons;
 
-        pspDebugScreenClear();
+        if (pad.Buttons & PSP_CTRL_UP)
+            playerZ -= 0.12f;
 
-        if (state == 0)
-        {
-            pspDebugScreenSetXY(10, 5);
-            pspDebugScreenPrintf("WAR OF THE KNIGHTS");
+        if (pad.Buttons & PSP_CTRL_DOWN)
+            playerZ += 0.12f;
 
-            pspDebugScreenSetXY(13, 11);
-            pspDebugScreenPrintf("PRESS X TO PLAY");
+        if (pad.Buttons & PSP_CTRL_LEFT)
+            playerX -= 0.12f;
 
-            if (pressed & PSP_CTRL_CROSS)
-                state = 1;
-        }
-        else if (state == 1)
-        {
-            if (pressed & PSP_CTRL_UP && py > 1)
-            {
-                py--;
-                dx = 0; dy = -1;
-            }
-            if (pressed & PSP_CTRL_DOWN && py < MAP_H-2)
-            {
-                py++;
-                dx = 0; dy = 1;
-            }
-            if (pressed & PSP_CTRL_LEFT && px > 1)
-            {
-                px--;
-                dx = -1; dy = 0;
-            }
-            if (pressed & PSP_CTRL_RIGHT && px < MAP_W-2)
-            {
-                px++;
-                dx = 1; dy = 0;
-            }
+        if (pad.Buttons & PSP_CTRL_RIGHT)
+            playerX += 0.12f;
 
-            if (cooldown > 0) cooldown--;
+        if (pad.Buttons & PSP_CTRL_LTRIGGER)
+            rotation -= 0.04f;
 
-            if ((pressed & PSP_CTRL_CROSS) && cooldown == 0)
-            {
-                attack = 2;
-                cooldown = 5;
+        if (pad.Buttons & PSP_CTRL_RTRIGGER)
+            rotation += 0.04f;
 
-                int ax = px + dx;
-                int ay = py + dy;
+        if (playerX < -5) playerX = -5;
+        if (playerX > 5) playerX = 5;
+        if (playerZ < -5) playerZ = -5;
+        if (playerZ > 5) playerZ = 5;
 
-                for (int i = 0; i < ENEMIES; i++)
-                {
-                    if (enemies[i].alive &&
-                        enemies[i].x == ax &&
-                        enemies[i].y == ay)
-                    {
-                        enemies[i].alive = 0;
-                        score += 100;
-                    }
-                }
-            }
+        sceGuStart(GU_DIRECT, list);
 
-            if (attack > 0) attack--;
+        sceGuClearColor(0xffa0b8d0);
+        sceGuClearDepth(0);
+        sceGuClear(
+            GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT
+        );
 
-            tick++;
+        sceGumMatrixMode(GU_PROJECTION);
+        sceGumLoadIdentity();
+        sceGumPerspective(65.0f, 16.0f / 9.0f,
+                          0.5f, 100.0f);
 
-            if (tick >= 7)
-            {
-                tick = 0;
+        sceGumMatrixMode(GU_VIEW);
+        sceGumLoadIdentity();
 
-                for (int i = 0; i < ENEMIES; i++)
-                {
-                    if (!enemies[i].alive) continue;
+        ScePspFVector3 eye = {0, 5, 11};
+        ScePspFVector3 center = {0, 0, 0};
+        ScePspFVector3 up = {0, 1, 0};
 
-                    if (enemies[i].x < px) enemies[i].x++;
-                    else if (enemies[i].x > px) enemies[i].x--;
+        sceGumLookAt(&eye, &center, &up);
 
-                    if (enemies[i].y < py) enemies[i].y++;
-                    else if (enemies[i].y > py) enemies[i].y--;
+        sceGumMatrixMode(GU_MODEL);
+        sceGumLoadIdentity();
 
-                    if (enemies[i].x == px &&
-                        enemies[i].y == py)
-                    {
-                        hp--;
-                        enemies[i].x = 35;
-                        enemies[i].y = 12;
+        // Terreno
+        drawCube(0, -1.4f, 0, 8, 0.3f, 8);
 
-                        if (hp <= 0)
-                            state = 3;
-                    }
-                }
-            }
+        // Arboles
+        drawCube(-4, 0, -3, 0.35f, 1.5f, 0.35f);
+        drawCube(-4, 2, -3, 1.1f, 1.1f, 1.1f);
 
-            int remaining = 0;
+        drawCube(4, 0, -4, 0.35f, 1.5f, 0.35f);
+        drawCube(4, 2, -4, 1.1f, 1.1f, 1.1f);
 
-            for (int i = 0; i < ENEMIES; i++)
-                if (enemies[i].alive) remaining++;
+        drawCube(-5, 0, 3, 0.35f, 1.5f, 0.35f);
+        drawCube(-5, 2, 3, 1.1f, 1.1f, 1.1f);
 
-            if (remaining == 0)
-                state = 2;
+        drawCube(5, 0, 3, 0.35f, 1.5f, 0.35f);
+        drawCube(5, 2, 3, 1.1f, 1.1f, 1.1f);
 
-            pspDebugScreenSetXY(5, 1);
-            pspDebugScreenPrintf("WAR OF THE KNIGHTS");
+        // Caballero
+        ScePspFVector3 player = {
+            playerX, 0, playerZ
+        };
 
-            pspDebugScreenSetXY(5, 3);
-            pspDebugScreenPrintf("LIFE: %d   SCORE: %d", hp, score);
+        ScePspFVector3 bodyScale = {
+            0.45f, 0.7f, 0.3f
+        };
 
-            for (int y = 0; y < MAP_H; y++)
-            {
-                pspDebugScreenSetXY(5, 5 + y);
+        sceGumPushMatrix();
+        sceGumTranslate(&player);
 
-                for (int x = 0; x < MAP_W; x++)
-                {
-                    char tile = '.';
+        ScePspFVector3 rot = {0, rotation, 0};
+        sceGumRotateXYZ(&rot);
 
-                    if (x == 0 || x == MAP_W-1 ||
-                        y == 0 || y == MAP_H-1)
-                        tile = '#';
+        // Cuerpo
+        sceGumPushMatrix();
+        sceGumTranslate(&(ScePspFVector3){0, 0, 0});
+        sceGumScale(&bodyScale);
+        sceGumDrawArray(
+            GU_TRIANGLES,
+            GU_COLOR_8888 | GU_VERTEX_32BITF |
+            GU_TRANSFORM_3D,
+            36, 0, cube
+        );
+        sceGumPopMatrix();
 
-                    for (int i = 0; i < ENEMIES; i++)
-                        if (enemies[i].alive &&
-                            enemies[i].x == x &&
-                            enemies[i].y == y)
-                            tile = 'E';
+        // Cabeza y casco
+        drawCube(0, 1.05f, 0, 0.35f, 0.35f, 0.35f);
 
-                    if (attack > 0 &&
-                        x == px + dx && y == py + dy)
-                        tile = '*';
+        // Brazos
+        drawCube(-0.65f, 0.1f, 0, 0.2f, 0.5f, 0.2f);
+        drawCube(0.65f, 0.1f, 0, 0.2f, 0.5f, 0.2f);
 
-                    if (x == px && y == py)
-                        tile = 'K';
+        // Piernas
+        drawCube(-0.23f, -0.85f, 0, 0.2f, 0.45f, 0.25f);
+        drawCube(0.23f, -0.85f, 0, 0.2f, 0.45f, 0.25f);
 
-                    pspDebugScreenPrintf("%c", tile);
-                }
-            }
+        sceGumPopMatrix();
 
-            pspDebugScreenSetXY(5, 21);
-            pspDebugScreenPrintf("D-PAD: MOVE  X: SWORD");
+        sceGuFinish();
+        sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
 
-            pspDebugScreenSetXY(5, 23);
-            pspDebugScreenPrintf("DEFEAT ALL ENEMIES!");
-        }
-        else
-        {
-            pspDebugScreenSetXY(14, 8);
-
-            if (state == 2)
-                pspDebugScreenPrintf("VICTORY!");
-            else
-                pspDebugScreenPrintf("GAME OVER");
-
-            pspDebugScreenSetXY(12, 12);
-            pspDebugScreenPrintf("SCORE: %d", score);
-
-            pspDebugScreenSetXY(8, 17);
-            pspDebugScreenPrintf("PRESS X TO RESTART");
-
-            if (pressed & PSP_CTRL_CROSS)
-            {
-                px = 3; py = 7;
-                hp = 5; score = 0;
-                tick = 0;
-                dx = 1; dy = 0;
-                cooldown = 0;
-                attack = 0;
-
-                enemies[0].x = 25;
-                enemies[0].y = 4;
-                enemies[1].x = 32;
-                enemies[1].y = 9;
-                enemies[2].x = 20;
-                enemies[2].y = 11;
-
-                for (int i = 0; i < ENEMIES; i++)
-                    enemies[i].alive = 1;
-
-                state = 1;
-            }
-        }
-
-        sceKernelDelayThread(100000);
+        sceDisplayWaitVblankStart();
+        sceGuSwapBuffers();
     }
+
+    sceGuTerm();
+    sceKernelExitGame();
 
     return 0;
 }
